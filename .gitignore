@@ -1,8 +1,0 @@
-conda/
-.snakemake/
-logs/
-results/
-Miniforge3-Linux-x86_64.sh
-config/config.yaml
-aux/conf/seaflow-realtime.conf
-aux/bin/fda-wrapper

@@ -1,1 +1,2 @@
-consul_state/consul_state_shore_secrets.yaml
+consul_state/consul_state_shore.json.j2
+vault/consul_state_shore_secrets.yaml
