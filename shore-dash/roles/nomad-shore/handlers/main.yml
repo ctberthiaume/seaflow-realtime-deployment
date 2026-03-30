@@ -1,0 +1,13 @@
+---
+
+- name: Reload consul
+  become: true
+  systemd:
+    name: consul
+    state: reloaded
+
+- name: Restart nomad
+  become: true
+  systemd:
+    name: nomad
+    state: restarted

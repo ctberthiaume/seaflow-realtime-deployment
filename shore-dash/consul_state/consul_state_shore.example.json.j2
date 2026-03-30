@@ -1,0 +1,95 @@
+[
+  {
+    "key": "caddy/grafana-site-address",
+    "value": ":3001"
+  },
+  {
+    "key": "caddy/files-user",
+    "value": "{{ vault_consul_kv['caddy/files-user'] }}"
+  },
+  {
+    "key": "caddy/files-password-hash",
+    "value": "{{ vault_consul_kv['caddy/files-password-hash'] }}"
+  },
+
+  {
+    "key": "grafana/GF_SERVER_DOMAIN",
+    "value": "192.168.122.159"
+  },
+  {
+    "key": "grafana/GF_SERVER_ROOT_URL",
+    "value": "http://192.168.122.159:3001/"
+  },
+  {
+    "key": "grafana/GF_SECURITY_ADMIN_PASSWORD",
+    "value": "{{ vault_consul_kv['grafana/GF_SECURITY_ADMIN_PASSWORD'] }}"
+  },
+  {
+    "key": "grafana/GF_ORG_NAME",
+    "value": "Armbrust Lab"
+  },
+  {
+    "key": "grafana/GF_USERS_VIEWERS_CAN_EDIT",
+    "value": "false"
+  },
+  {
+    "key": "grafana/GF_USERS_ALLOW_SIGN_UP",
+    "value": "false"
+  },
+
+  {
+    "key": "timescaledb/POSTGRES_PASSWORD",
+    "value": "{{ vault_consul_kv['timescaledb/POSTGRES_PASSWORD'] }}"
+  },
+  {
+    "key": "timescaledb/ROUSER",
+    "value": "{{ vault_consul_kv['timescaledb/ROUSER'] }}"
+  },
+  {
+    "key": "timescaledb/ROPASSWORD",
+    "value": "{{ vault_consul_kv['timescaledb/ROPASSWORD'] }}"
+  },
+
+  {
+    "key": "ingest/GEO_LABEL",
+    "value": "geo"
+  },
+
+  {
+    "key": "minio/MINIO_ROOT_USER",
+    "value": "{{ vault_consul_kv['minio/MINIO_ROOT_USER'] }}"
+  },
+  {
+    "key": "minio/MINIO_ROOT_PASSWORD",
+    "value": "{{ vault_consul_kv['minio/MINIO_ROOT_PASSWORD'] }}"
+  },
+  {
+    "key": "minio/webhook_endpoint_port",
+    "value": "9010"
+  },
+  {
+    "key": "minio/researcher_user",
+    "value": "{{ vault_consul_kv['minio/researcher_user'] }}"
+  },
+  {
+    "key": "minio/researcher_password",
+    "value": "{{ vault_consul_kv['minio/researcher_password'] }}"
+  },
+
+  {
+    "key": "retrieve-realtime-data/sshprivatekey",
+    "value": "{{ vault_consul_kv['retrieve-realtime-data/sshprivatekey'] }}"
+  },
+  {
+    "key": "retrieve-realtime-data/host",
+    "value": "syncserver.com"
+  },
+  {
+    "key": "retrieve-realtime-data/user",
+    "value": "ubuntu"
+  },
+  {
+    "key": "subsample-processing/subsampledir",
+    "value": "/jobs_data/realtime-sync/subsample/"
+  }
+]

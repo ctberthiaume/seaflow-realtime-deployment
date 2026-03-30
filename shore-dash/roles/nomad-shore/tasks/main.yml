@@ -1,0 +1,85 @@
+---
+# These must exist in order for nomad to start
+- name: Create nomad host volume directories
+  become: true
+  file:
+    path: "{{ item }}"
+    owner: "{{ realtime_user }}"
+    group: "{{ realtime_user }}"
+    state: directory
+  loop:
+    - "{{ jobs_data }}"
+
+- name: Install nomad host volume configuration
+  become: true
+  template:
+    src: host_volume.hcl.j2
+    dest: /etc/nomad.d/host_volume.hcl
+    owner: nomad
+    group: nomad
+  notify: Restart nomad
+
+# Put in nomad systemd env file and /etc/environment to make sure env is set up
+# for cases where service starts a job and where realtime user starts a job.
+- name: Set system-wide nomad docker user environment variable
+  become: true
+  lineinfile:
+    path: "{{ item }}"
+    line: "NOMAD_VAR_realtime_user={{ realtime_user }}"
+  loop:
+    - /etc/nomad.d/nomad.env
+    - /etc/environment
+  notify: Restart nomad
+
+- name: Create realtime configuration directory
+  become: true
+  file:
+    path: /etc/realtime
+    state: directory
+    owner: "{{ realtime_user }}"
+    group: "{{ realtime_user }}"
+
+- name: Install nomad jobs
+  become: true
+  copy:
+    src: nomad-jobs
+    dest: /etc/realtime
+    owner: "{{ realtime_user }}"
+    group: "{{ realtime_user }}"
+
+- name: Install templated nomad job ingestshore.nomad
+  become: true
+  template:
+    src: ingestshore.nomad.j2
+    dest: /etc/realtime/nomad-jobs/batch/ingestshore.nomad
+    owner: nomad
+    group: nomad
+
+- name: Install templated nomad job shareloc.nomad
+  become: true
+  template:
+    src: shareloc.nomad.j2
+    dest: /etc/realtime/nomad-jobs/batch/shareloc.nomad
+    owner: nomad
+    group: nomad
+
+- name: Create realtime scripts directory
+  become: true
+  file:
+    path: /etc/realtime/scripts
+    state: directory
+    owner: "{{ realtime_user }}"
+    group: "{{ realtime_user }}"
+
+- name: Install nomad management scripts
+  become: true
+  copy:
+    src: "{{ item }}"
+    dest: /etc/realtime/scripts
+    owner: "{{ realtime_user }}"
+    group: "{{ realtime_user }}"
+    mode: 0755
+  loop:
+    - scripts/stop-batch-jobs.sh
+    - scripts/realtime-popcycle.R
+    - scripts/subsample-plots.R
