@@ -1,7 +1,7 @@
 [project]
-name = "shore-dash"
+name = "seaflow-realtime-deployment"
 version = "0.1.0"
-description = "Add your description here"
+description = "Code to deploy SeaFlow real-time monitoring system"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
