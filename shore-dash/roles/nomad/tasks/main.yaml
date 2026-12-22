@@ -9,6 +9,8 @@
     state: present
     update_cache: true
     cache_valid_time: 1800
+  notify:
+    - Restart nomad
   when: not disable_apt_tasks
 
 - name: Install CNI plugins

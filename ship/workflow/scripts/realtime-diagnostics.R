@@ -41,7 +41,15 @@ parser <- optparse::add_option(parser, c("--background-file"),
   metavar = "FILE"
 )
 
+parser <- optparse::add_option(parser, "--quantile",
+  type = "double", default = 2.5,
+  help = "OPP filtering quantile (2.5, 50 or 97.5). Default: %default"
+)
 p <- optparse::parse_args2(parser)
+quantile_ <- p$options$quantile
+if (!quantile_ %in% c(2.5, 50, 97.5)) {
+  stop("--quantile must be 2.5, 50 or 97.5")
+}
 if (p$options$cruise == "" || p$options$instrument == "" || p$options$subsample_dir == "" || p$options$stats_file == "" || p$options$drift_file == "" || p$options$background_file == "") {
   # Exit with error if required args aren't specified
   message("error: must specify all of --cruise, --instrument, --subsample-dir, --stats-file, --drift-file, --background-file")
@@ -55,6 +63,8 @@ if (p$options$cruise == "" || p$options$instrument == "" || p$options$subsample_
   drift_file <- p$options$drift_file
   background_file <- p$options$background_file
 }
+
+script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))))
 
 dated_msg <- function(...) {
   message(format(Sys.time(), "%Y-%m-%d %H:%M:%OS3"), ": ", ...)
@@ -70,19 +80,8 @@ message(paste0("stats-file = ", stats_file))
 message(paste0("drift-file = ", drift_file))
 message(paste0("background-file = ", background_file))
 
-ref <- tryCatch(
-  popcycle::read_reference_filter_params(inst),
-  error = function(e) {
-    message(e)
-    message()
-    return(NULL)
-  }
-)
-if (is.null(ref)) {
-  message("could not find reference filter parameters for ", inst)
-  next
-}
-ref <- ref %>% filter(quantile == 50)
+ref <- read.csv(file.path(script_dir, "filter", paste0("reference_filter_params_", inst, ".csv")))
+ref <- ref %>% filter(quantile == quantile_)
 message(paste0("reference filter parameters for instrument = ", inst))
 message(paste(capture.output(ref), collapse = "\n"))
 message("--------------")
@@ -95,18 +94,21 @@ filetype <- paste0("SeaFlowDrift_", inst)
 project <- cruise
 description <- paste0("Bead location drift from reference for ", inst)
 beads_files <- list.files(
-  file.path(subsample_dir),
-  pattern = "last-1-hours.beadSample.parquet",
-  full.names = TRUE,
-  recursive = TRUE
+  file.path(subsample_dir, "beads"),
+  pattern = "\\.parquet$",
+  full.names = TRUE
 )
-if (length(beads_files) > 0) {
-  drift <- dplyr::bind_rows(lapply(beads_files, function(f) {
-    df <- arrow::read_parquet(f)
-    if (nrow(df) > 0) {
-      return(df %>% select(c("D1", "D2", "fsc_small", "pe", "date")))
-    }
-  })) %>%
+# Before the first completed hour, publish a header-only drift series.
+drift <- tibble::tibble(
+  time = as.POSIXct(character(), tz = "UTC"),
+  D1 = numeric(), D2 = numeric(), fsc = numeric()
+)
+beads <- dplyr::bind_rows(lapply(beads_files, function(f) {
+  df <- arrow::read_parquet(f, col_select = c("D1", "D2", "fsc_small", "pe", "date"))
+  if (nrow(df) > 0) df
+}))
+if (nrow(beads) > 0) {
+  drift <- beads %>%
     dplyr::filter(
       D1 < ref$beads_D1 + 1.5 * 10^4,
       D2 < ref$beads_D2 + 1.5 * 10^4,
@@ -118,28 +120,26 @@ if (length(beads_files) > 0) {
       D2 = round(100 * (median(D2) - ref$beads_D2) / ref$beads_D2, 3),
       fsc = round(100 * (median(fsc_small) - ref$beads_fsc_small) / ref$beads_fsc_small, 3)
     )
-  if (!dir.exists(dirname(drift_file))) {
-    dir_status <- dir.create(dirname(drift_file), recursive = TRUE)
-    if (!dir_status) {
-      dated_msg(paste0("could not create output directory ", dirname(drift_file)))
-      quit(status = 1)
-    }
-  }
-  tmp_drift_file <- mktempname(dirname(drift_file), basename(drift_file))
-  fh <- file(tmp_drift_file, open = "wt")
-  writeLines(filetype, fh)
-  writeLines(project, fh)
-  writeLines(description, fh)
-  writeLines(paste("RFC3339 timestamp", "NA", "NA", "NA", sep = "\t"), fh)
-  writeLines(paste("time", "float", "float", "float", sep = "\t"), fh)
-  writeLines(paste("NA", "NA", "NA", "NA", sep = "\t"), fh)
-  close(fh)
-  readr::write_delim(drift, tmp_drift_file, delim = "\t", col_names = TRUE, append = TRUE)
-  file.rename(tmp_drift_file, drift_file)
-  dated_msg("saved bead drift from reference")
-} else {
-  dated_msg("no bead subsample files found")
 }
+if (!dir.exists(dirname(drift_file))) {
+  dir_status <- dir.create(dirname(drift_file), recursive = TRUE)
+  if (!dir_status) {
+    dated_msg(paste0("could not create output directory ", dirname(drift_file)))
+    quit(status = 1)
+  }
+}
+tmp_drift_file <- mktempname(dirname(drift_file), basename(drift_file))
+fh <- file(tmp_drift_file, open = "wt")
+writeLines(filetype, fh)
+writeLines(project, fh)
+writeLines(description, fh)
+writeLines(paste("RFC3339 timestamp", "NA", "NA", "NA", sep = "\t"), fh)
+writeLines(paste("time", "float", "float", "float", sep = "\t"), fh)
+writeLines(paste("NA", "NA", "NA", "NA", sep = "\t"), fh)
+close(fh)
+readr::write_delim(drift, tmp_drift_file, delim = "\t", col_names = TRUE, append = TRUE)
+file.rename(tmp_drift_file, drift_file)
+dated_msg("saved bead drift from reference")
 
 ######################################
 ### Background particle percentage ###

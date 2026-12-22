@@ -9,4 +9,4 @@ dependencies:
   - xopen
   - pip=23.3
   - pip:
-      - seaflowpy==14.6.2
+      - seaflowpy==15.4.0

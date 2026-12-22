@@ -52,6 +52,7 @@ rule seaflow_analysis:
         sync_dir=f"{config['sync_dir']}/seaflow-analysis/{{cruise}}",
         timeout_path=config["timeout_path"],
         seaflowpy_path=config["seaflowpy_path"],
+        quantile=float(config.get("quantile", 2.5)),
         realtime_script=Path(workflow.current_basedir) / "../scripts/realtime-popcycle.R",
     shell:
         """
@@ -107,6 +108,7 @@ rule seaflow_analysis:
         echo "$(date -u): Filtering and classifying data in {params.db}, {params.opp_dir}, and {params.vct_dir}" >> {log:q}
         {params.timeout_path} -k 60s 2h \
             Rscript --slave {params.realtime_script:q} \
+                --quantile {params.quantile} \
                 --instrument "{params.instrument}" \
                 --db {params.temp_db:q} \
                 --evt-dir {params.evt_dir:q} \
@@ -144,188 +146,47 @@ rule subsample:
         analysis_status=rules.seaflow_analysis.output.status,  # make sure OPP is ready
     output:
         status=f"<results>/subsample/{{cruise}}/{config['instrument']}/done.txt",
+    threads: config.get("subsample_threads", 1)
     params:
         seaflowpy_path=config["seaflowpy_path"],
-        req_script=Path(workflow.current_basedir) / "../scripts/subsampling_required.py",
+        publish=Path(workflow.current_basedir) / "../scripts/publish_subsamples.py",
         evt_dir=rules.concat_sfl.params.evt_dir,
-        opp_dir=f"results/seaflow_analysis/{{cruise}}/{{cruise}}_opp",  # don't use rules.seaflow_analysis.params.opp_dir, it will evaluate to an OPP dir in subsample dir
+        opp_dir=lambda wildcards, input: Path(input.analysis_status).parent / f"{wildcards.cruise}_opp",
         out_dir=lambda wildcards, input, output: Path(output.status).parent,
-        sync_dir=f"{config['sync_dir']}/subsample/{{cruise}}/{config['instrument']}/",
-        instrument=config["instrument"],
+        sync_dir=f"{config['sync_dir']}/subsample/{{cruise}}/{config['instrument']}",
         start=config["start"],
-        sample_tail_hours=config["tail_hours"],
-        sample_full_count=config["sample_noise_count"],
-        bead_sample_min_fsc=config["bead_sample_min_fsc"],
-        bead_sample_min_pe=config["bead_sample_min_pe"],
-        bead_sample_min_chl=config["bead_sample_min_chl"],
-        opp_sample_count=config["opp_sample_count"],
+        exclude="--exclude-latest-hour" if config.get("exclude_latest_hour", True) else "",
+        noise_count=config["sample_noise_count"],
+        bead_count=config.get("sample_bead_count", 1500),
+        min_fsc=config["bead_sample_min_fsc"],
+        min_pe=config["bead_sample_min_pe"],
+        min_chl=config["bead_sample_min_chl"],
+        opp_count=config["opp_sample_count"],
         timeout_path=config["timeout_path"],
     log: "<logs>/subsample.{cruise}.log"
     shell:
-        """
-        set +e           # disable exit on error to handle timeouts
-        set +o pipefail  # disable pipefail since we have pipes in this script
+        r"""
+        exec > {log:q} 2>&1
+        echo "$(date -u): Starting hourly subsampling for {wildcards.cruise}"
+        {params.seaflowpy_path:q} version
+        out={params.out_dir:q}
+        mkdir -p "$out/noise" "$out/beads" "$out/opp"
 
-        # Function to rotate logs on exit (runs on success or failure)
-        rotate_logs() {{
-            rm -f "{log}.12"
-            for i in {{11..1}}; do
-                [[ -e "{log}.$i" ]] && mv "{log}.$i" "{log}.$((i+1))"
-            done
-            # Copy current log to .1 to save it before next run deletes it
-            [[ -e "{log}" ]] && cp "{log}" "{log}.1"
+        sample_hourly() {{
+            {params.timeout_path:q} -k 60s 2h {params.seaflowpy_path:q} "$1" sample-hourly \
+                --min-date {params.start:q} {params.exclude} "${{@:2}}"
         }}
-        trap rotate_logs EXIT
 
-        echo "$(date -u): Starting subsampling for cruise {wildcards.cruise} and instrument {params.instrument}" > {log:q}
-        echo "$(date -u): Using EVT directory: {params.evt_dir:q}" >> {log:q}
-        echo "$(date -u): seaflowpy version $({params.seaflowpy_path:q} version)" >> {log:q} 2>&1
-        
-        # Create root output directory if it doesn't exist
-        [[ -d {params.out_dir:q} ]] || mkdir -p {params.out_dir:q}
+        sample_hourly evt --count {params.noise_count} --process-count {threads} \
+            --outdir "$out/noise" {params.evt_dir:q}
+        sample_hourly evt --count {params.bead_count} --process-count {threads} \
+            --noise-filter --saturation-filter --min-fsc {params.min_fsc} \
+            --min-pe {params.min_pe} --min-chl {params.min_chl} \
+            --outdir "$out/beads" {params.evt_dir:q}
+        sample_hourly opp --count {params.opp_count} --outdir "$out/opp" {params.opp_dir:q}
 
-        # First get date range for last hour of EVT data
-        echo "$(date -u): EVT date range" >> {log:q}
-        {params.timeout_path:q} -k 60s 5m {params.seaflowpy_path:q} evt dates \
-            --min-date "{params.start}" \
-            --tail-hours "{params.sample_tail_hours}" \
-            {params.evt_dir:q} | tee {params.out_dir:q}/evt_dates.txt >> {log:q} 2>&1
-        status=$?
-        if [[ $status -eq 124 ]]; then
-            echo "$(date -u): evt dates killed by timeout sigint" >> {log:q}
-            exit $status
-        elif [[ $status -eq 137 ]]; then
-            echo "$(date -u): evt dates killed by timeout sigkill" >> {log:q}
-            exit $status
-        elif [[ $status -gt 0 ]]; then
-            echo "$(date -u): evt dates exited with an error, status = $status" >> {log:q}
-            exit $status
-        else
-            echo "$(date -u): evt dates completed successfully" >> {log:q}
-        fi
-
-        if [[ ! -s {params.out_dir:q}/evt_dates.txt ]]; then
-            echo "$(date -u): No EVT data within date range" >> {log:q}
-            exit
-        fi
-
-        # Get output directory name and check if subsampling is required
-        mindate=$(awk '{{print $1}}' {params.out_dir:q}/evt_dates.txt)
-        maxdate=$(awk '{{print $2}}' {params.out_dir:q}/evt_dates.txt)
-        outdir="{params.out_dir}/$mindate"
-        echo "$(date -u): python3 {params.req_script:q} {params.out_dir:q} $mindate" >> {log:q}
-        req_output=$(python3 {params.req_script:q} "{params.out_dir:q}" "$mindate" 2>> {log:q})
-        echo "$(date -u): Subsampling required output: $req_output" >> {log:q}
-
-        if [[ $req_output = "True" ]]; then
-            echo "$(date -u): Subsampling required for output directory $outdir" >> {log:q}
-        else
-            echo "$(date -u): Subsampling not required for output directory $outdir" >> {log:q}
-            touch {output.status:q}
-            exit 0
-        fi
-
-        # Create output directory if it doesn't exist
-        [[ -d "$outdir" ]] || mkdir -p "$outdir"
-        echo "$(date -u): Output directory: $outdir" >> {log:q}
-
-        # Full sample for noise estimation
-        if [[ ! -e "$outdir/last-{params.sample_tail_hours}-hours.fullSample.parquet" ]]; then
-            echo "$(date -u): Subsampling with no filters" >> {log:q}
-            echo "$(date -u): mindate = $mindate, maxdate = $maxdate" >> {log:q}
-            echo "$(date -u): output path = $outdir/last-{params.sample_tail_hours}-hours.fullSample.parquet" >> {log:q}
-            {params.timeout_path:q} -k 60s 5m {params.seaflowpy_path:q} evt sample \
-                --min-date "$mindate" \
-                --max-date "$maxdate" \
-                --count "{params.sample_full_count}" \
-                --file-fraction 1.0 \
-                --verbose \
-                --outpath "$outdir/last-{params.sample_tail_hours}-hours.fullSample.parquet" \
-                {params.evt_dir:q} >> {log:q} 2>&1
-            status=$?
-            if [[ $status -eq 124 ]]; then
-                echo "$(date -u): full subsample killed by timeout sigint" >> {log:q}
-                exit $status
-            elif [[ $status -eq 137 ]]; then
-                echo "$(date -u): full subsample killed by timeout sigkill" >> {log:q}
-                exit $status
-            elif [[ $status -gt 0 ]]; then
-                echo "$(date -u): full subsample exited with an error, status = $status" >> {log:q}
-                exit $status
-            else
-                echo "$(date -u): full subsample completed successfully" >> {log:q}
-            fi
-        fi
-
-        # Bead sample
-        if [[ ! -e "$outdir/last-{params.sample_tail_hours}-hours.beadSample.parquet" ]]; then
-            echo "$(date -u): Subsampling for beads" >> {log:q}
-            echo "$(date -u): mindate = $mindate, maxdate = $maxdate" >> {log:q}
-            echo "$(date -u): output path = $outdir/last-{params.sample_tail_hours}-hours.beadSample.parquet" >> {log:q}
-            {params.timeout_path:q} -k 60s 5m {params.seaflowpy_path:q} evt sample \
-                --min-date "$mindate" \
-                --max-date "$maxdate" \
-                --count 1500 \
-                --noise-filter \
-                --saturation-filter \
-                --min-fsc "{params.bead_sample_min_fsc}" \
-                --min-pe "{params.bead_sample_min_pe}" \
-                --min-chl "{params.bead_sample_min_chl}"  \
-                --multi --file-fraction 1.0 \
-                --verbose \
-                --outpath "$outdir/last-{params.sample_tail_hours}-hours.beadSample.parquet" \
-                {params.evt_dir:q} >> {log:q} 2>&1
-            status=$?
-            if [[ $status -eq 124 ]]; then
-                echo "$(date -u): bead subsample killed by timeout sigint" >> {log:q}
-                exit $status
-            elif [[ $status -eq 137 ]]; then
-                echo "$(date -u): bead subsample killed by timeout sigkill" >> {log:q}
-                exit $status
-            elif [[ $status -gt 0 ]]; then
-                echo "$(date -u): bead subsample exited with an error, status = $status" >> {log:q}
-                exit $status
-            else
-                echo "$(date -u): bead subsample completed successfully" >> {log:q}
-            fi
-        fi
-        
-
-        # OPP sample
-        if [[ ! -e "$outdir/$mindate.1H.opp.sample.parquet" ]]; then
-            echo "$(date -u): Subsampling OPP" >> {log:q}
-            echo "$(date -u): mindate = $mindate, maxdate = $maxdate" >> {log:q}
-            echo "$(date -u): output path = $outdir/$mindate.1H.opp.sample.parquet" >> {log:q}
-            {params.timeout_path:q} -k 60s 5m {params.seaflowpy_path:q} opp sample \
-                --min-date "$mindate" \
-                --max-date "$maxdate" \
-                --count "{params.opp_sample_count}" \
-                --outpath "$outdir/$mindate.1H.opp.sample.parquet" \
-                {params.opp_dir:q} >> {log:q} 2>&1
-                status=$?
-                if [[ $status -eq 124 ]]; then
-                    echo "$(date -u): OPP subsample killed by timeout sigint" >> {log:q}
-                    exit $status
-                elif [[ $status -eq 137 ]]; then
-                    echo "$(date -u): OPP subsample killed by timeout sigkill" >> {log:q}
-                    exit $status
-                elif [[ $status -gt 0 ]]; then
-                    echo "$(date -u): OPP subsample exited with an error, status = $status" >> {log:q}
-                    exit $status
-                else
-                    echo "$(date -u): OPP subsample completed successfully" >> {log:q}
-                fi
-        fi
-
-        # Copy for sync
-        [[ -d {params.sync_dir:q} ]] || mkdir -p {params.sync_dir:q} 2>> {log:q}
-        echo "$(date -u): Copying EVT date range to sync folder" >> {log:q}
-        cp -a "{params.out_dir:q}/evt_dates.txt" {params.sync_dir:q} 2>> {log:q}
-        echo "$(date -u): Copying latest subsample folder '$outdir' to sync dir '{params.sync_dir}'" >> {log:q}
-        cp -a "$outdir" {params.sync_dir:q} 2>> {log:q}
-
-        echo "$(date -u): Finished subsampling for cruise {wildcards.cruise}" >> {log:q}
-        touch {output.status:q}
+        python3 {params.publish:q} "$out" {params.sync_dir:q}
+        date -u > {output.status:q}
         """
 
 rule seaflog:
@@ -374,6 +235,7 @@ rule diagnostics:
         subsample_dir=lambda wildcards, input, output: Path(input.subsample_done).parent,
         instrument=config["instrument"],
         timeout_path=config["timeout_path"],
+        quantile=float(config.get("quantile", 2.5)),
         diag_script=Path(workflow.current_basedir) / "../scripts/realtime-diagnostics.R",
         sync_dir=f"{config['sync_dir']}/seaflow-diagnostics/{{cruise}}",
     log: "<logs>/seaflow-diagnostics.{cruise}.log"
@@ -383,6 +245,7 @@ rule diagnostics:
 
         {params.timeout_path:q} -k 60s 2h \
         Rscript --slave {params.diag_script:q} \
+            --quantile {params.quantile} \
             --instrument {params.instrument} \
             --cruise {wildcards.cruise} \
             --subsample-dir {params.subsample_dir:q} \

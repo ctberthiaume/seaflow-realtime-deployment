@@ -81,5 +81,14 @@
     mode: 0755
   loop:
     - scripts/stop-batch-jobs.sh
-    - scripts/realtime-popcycle.R
     - scripts/subsample-plots.R
+
+- name: Install SeaFlow reference filter parameters alongside the plotting script
+  become: true
+  copy:
+    src: "{{ role_path }}/../../../ship/workflow/scripts/filter/"
+    dest: /etc/realtime/scripts/filter/
+    owner: "{{ realtime_user }}"
+    group: "{{ realtime_user }}"
+    mode: "0644"
+    directory_mode: "0755"

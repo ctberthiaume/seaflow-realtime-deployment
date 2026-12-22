@@ -64,11 +64,12 @@ set -e
 
 subsampledir="{{ key "subsample-processing/subsampledir" }}"
 outdir="/jobs_data/subsample-processing"
+quantile="{{ keyOrDefault "subsample-processing/quantile" "2.5" }}"
 
 echo "subsampledir=${subsampledir}" 1>&2
 echo "outdir=${outdir}" 1>&2
-echo -- Rscript /scripts/subsample-plots.R --subsample "{{ key "subsample-processing/subsampledir" }}" --out "/jobs_data/subsample-processing" 1>&2
-Rscript /scripts/subsample-plots.R --subsample "{{ key "subsample-processing/subsampledir" }}" --out "/jobs_data/subsample-processing" 1>&2
+echo -- Rscript /scripts/subsample-plots.R --quantile "$quantile" --subsample "{{ key "subsample-processing/subsampledir" }}" --out "/jobs_data/subsample-processing" 1>&2
+Rscript /scripts/subsample-plots.R --quantile "$quantile" --subsample "{{ key "subsample-processing/subsampledir" }}" --out "/jobs_data/subsample-processing" 1>&2
         EOH
         destination = "/local/run.sh"
         change_mode = "restart"

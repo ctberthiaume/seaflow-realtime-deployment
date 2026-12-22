@@ -75,7 +75,7 @@ job "caddy" {
   redir /diagnostic-plots /diagnostic-plots/
 
   handle /datafiles/* {
-    basicauth {
+    basic_auth {
       {{ key "caddy/files-user" }} {{ key "caddy/files-password-hash" }}
     }
     root * /srv/public_files
@@ -86,7 +86,7 @@ job "caddy" {
   }
 
   handle /realtime-sync/* {
-    basicauth {
+    basic_auth {
       {{ key "caddy/files-user" }} {{ key "caddy/files-password-hash" }}
     }
     root * /jobs_data/realtime-sync
@@ -97,7 +97,7 @@ job "caddy" {
   }
 
   handle /diagnostic-plots/* {
-    basicauth {
+    basic_auth {
       {{ key "caddy/files-user" }} {{ key "caddy/files-password-hash" }}
     }
     root * /jobs_data/subsample-processing

@@ -1,11 +1,13 @@
 seaflow_analysis_threads: 6
 subsample_threads: 6
+quantile: 2.5
 correction: 1
 volume_constant: ""
 max_event_rate: 40000
-tail_hours: 1
-sample_noise_count: 100000
-sample_full_count: 100000
+exclude_latest_hour: true  # Set false for the final cruise run only.
+# EVT counts are per input file.
+sample_noise_count: 3000
+sample_bead_count: 1500
 bead_sample_min_fsc: 30000
 bead_sample_min_pe: 30000
 bead_sample_min_chl: 25000

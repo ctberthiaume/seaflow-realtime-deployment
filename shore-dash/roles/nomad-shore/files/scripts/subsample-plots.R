@@ -1,33 +1,167 @@
+library(arrow)
+library(dplyr)
+library(tidyverse)
+library(popcycle)
+
+script_dir <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))))
+
+dated_msg <- function(...) {
+  message(format(Sys.time(), "%Y-%m-%d %H:%M:%OS3"), ": ", ...)
+}
+
+add_filter_ids <- function(df, filter_plan = NULL, filter_id = NULL) {
+  # Add a "filter_id" column to df
+  if (!is.null(filter_id)) {
+    df$filter_id <- filter_id
+  } else {
+    # Consult the filter_plan table to add filter_id by date
+    if (is.null(filter_plan)) {
+      stop("filter_plan must be provided if filter_id is not provided")
+    }
+    if (nrow(filter_plan) == 0) {
+      stop("filter_plan table is empty")
+    }
+    if (nrow(filter_plan) > 1) {
+      for (i in seq(1, nrow(filter_plan) - 1)) {
+        inrange <- (df$date >= filter_plan[i, ][["start_date"]]) & (df$date < filter_plan[i + 1, ][["start_date"]])
+        df[inrange, "filter_id"] <- filter_plan[i, ][["filter_id"]]
+      }
+    }
+    i <- nrow(filter_plan)
+    inrange <- df$date >= filter_plan[i, ][["start_date"]]
+    df[inrange, "filter_id"] <- filter_plan[i, ][["filter_id"]]
+  }
+  df
+}
+
+get_filter_params_by_id <- function(filter_id, filter_table) {
+  result <- filter_table %>%
+    filter(.data[["id"]] == .env[["filter_id"]]) %>%
+    arrange(.data[["quantile"]])
+  if (nrow(result) == 0) {
+    stop("no filter parameters found for ", filter_id)
+  }
+  # DB column names have underscores due to sqlite column naming restrictions.
+  # To get this dataframe to match filter parameter column names used
+  # elsewhere in this code base and to match R variable naming style
+  # conventions, switch "_" for "." in all column names.
+  names(result) <- unlist(lapply(names(result), function(n) {
+    gsub("_", ".", n, fixed = T)
+  }))
+  result
+}
+
+add_gating_ids <- function(df, gating_plan = NULL, gating_id = NULL) {
+  # Add a "gating_id" column to df
+  if (!is.null(gating_id)) {
+    df$gating_id <- gating_id
+  } else {
+    if (is.null(gating_plan)) {
+      stop("gating_plan must be provided if gating_id is not provided")
+    }
+    if (nrow(gating_plan) == 0) {
+      stop("gating_plan table is empty")
+    }
+    if (nrow(gating_plan) > 1) {
+      for (i in seq(1, nrow(gating_plan) - 1)) {
+        inrange <- (df$date >= gating_plan[i, ][["start_date"]]) & (df$date < gating_plan[i + 1, ][["start_date"]])
+        df[inrange, "gating_id"] <- gating_plan[i, ][["gating_id"]]
+      }
+    }
+    i <- nrow(gating_plan)
+    inrange <- df$date >= gating_plan[i, ][["start_date"]]
+    df[inrange, "gating_id"] <- gating_plan[i, ][["gating_id"]]
+  }
+  df
+}
+
 #' Get filter parameters matching date or NULL if no params are found within
 #' the date range.
-get_filter_params <- function(db, dt) {
-  filter_id <- popcycle:::add_filter_ids(tibble::tibble(date = dt), db)
+get_filter_params <- function(filter_table, filter_plan, dt) {
+  filter_id <- add_filter_ids(tibble::tibble(date = dt), filter_plan)
   filter_params <- tryCatch(
-    get_filter_params_by_id(db, filter_id$filter_id[1]),
+    get_filter_params_by_id(filter_id$filter_id[1], filter_table),
     error = function(e) {
       message(e)
-      return(NULL)
+      NULL
     }
   )
-  return(list(id=filter_id$filter_id[1], filter_params=filter_params))
+  list(id=filter_id$filter_id[1], filter_params=filter_params)
+}
+
+get_poly_log_by_gating_id_pop <- function(poly_table, gating_id, popname) {
+  poly.log <- list()
+  pop.poly <- poly_table %>%
+    filter(gating_id == .env[["gating_id"]], pop == .env[["popname"]]) %>%
+    arrange(point_order)
+
+  # Remove unused channel columns
+  for (c in popcycle:::EVT.HEADER[5:length(popcycle:::EVT.HEADER)]) {
+    if (c %in% colnames(pop.poly)) {
+      if (all(is.na(pop.poly[, c]))) {
+        pop.poly[, c] <- NULL
+      }
+    }
+  }
+  # Remove unnecessary columns for gating
+  pop.poly[, "pop"] <- NULL
+  pop.poly[, "gating_id"] <- NULL
+  pop.poly[, "point_order"] <- NULL
+  poly.log <- as.matrix(pop.poly)
+
+  poly.log
+}
+
+get_gating_params_by_id <- function(gating_id, gating_table, poly_table) {
+  gating_table <- gating_table %>%
+    filter(id == gating_id) %>%
+    arrange(pop_order)
+  if (nrow(gating_table) == 0) {
+    stop(paste0("No entry found in gating table for ", gating_id))
+  }
+
+  gates.log <- list()
+
+  for (i in seq(nrow(gating_table))) {
+    r <- gating_table[i, ]
+    if (r$method == "manual") {
+      poly.log <- get_poly_log_by_gating_id_pop(poly_table, gating_id, r$pop)
+      gates.log[[r$pop]] <- list(method = r$method, poly = poly.log)
+    } else if (r$method == "auto") {
+      gates.log[[r$pop]] <- list(
+        method = r$method,
+        x = r$channel1,
+        y = r$channel2,
+        position = c(r$position1 == 1, r$position2 == 1), # coerce to boolean from 1,0 integer stored in db
+        gates = c(r$gate1, r$gate2),
+        scale = r$scale,
+        min.pe = r$minpe
+      )
+    } else {
+      stop(paste0("unrecognized classification method ", r$method))
+    }
+  }
+
+  answer <- list(id = gating_table[1, "id"], gates.log = gates.log)
+  answer
 }
 
 #' Get gating parameters matching date or NULL if no params are found within
 #' the date range.
-get_gating_params <- function(db, dt) {
-  gating_id <- popcycle:::add_gating_ids(tibble::tibble(date = dt), db)
+get_gating_params <- function(gating_table, poly_table, plan_table, dt) {
+  gating_id <- add_gating_ids(tibble::tibble(date = dt), plan_table)
   gates <- tryCatch(
-    get_gating_params_by_id(db, gating_id$gating_id[1]),
+    get_gating_params_by_id(gating_id$gating_id[1], gating_table, poly_table),
     error = function(e) {
       message(e)
-      return(NULL)
+      NULL
     }
   )
   if (is.null(gates)) {
     return(NULL)
   }
 
-  return(list(id=gating_id$gating_id[1], gates.log=gates$gates.log))
+  list(id=gating_id$gating_id[1], gates.log=gates$gates.log)
 }
 
 plot_opp <- function(opp, title_text) {
@@ -38,7 +172,7 @@ plot_opp <- function(opp, title_text) {
   plot_cyt(opp, para.x = "chl_small", para.y = "pe")
 }
 
-plot_vct <- function(evt, beads, opp, ref_filter_params, gates_log, inst, quantile_ = 50) {
+plot_vct <- function(evt, beads, opp, ref_filter_params, gates_log, inst, quantile_) {
   # message("ref_filter_params in plot_vct")
   # message(paste(capture.output(ref_filter_params), collapse = "\n"))
   # message("gate_log in plot_vct")
@@ -75,7 +209,7 @@ plot_vct <- function(evt, beads, opp, ref_filter_params, gates_log, inst, quanti
         }
       }
     }
-    return(p)
+    p
   }
   fscchl.g <- plot_cytogram(opp, para.x = "fsc_small", para.y = "chl_small", transform = T, bins = 100, xlim = lim2, ylim = lim2)
   fscchl.g <- add_pop_gates(fscchl.g, gates_log, "fsc_small", "chl_small")
@@ -94,7 +228,7 @@ plot_vct <- function(evt, beads, opp, ref_filter_params, gates_log, inst, quanti
   # virtualcore sensitivity
   low <- evt %>% filter(D1 == 0 | D2 == 0) # particles with no D1 or D2 signal
   satur <- evt %>% filter(D1 == max(D1) | D2 == max(D2)) # particles with saturated D1 or D2 signal
-  unknown <- opp %>% filter(pop == "unknown" & pop != "beads")
+  unknown <- opp %>% filter(pop == "unknown")
   core <- tibble(
     nosignal = 100 * nrow(low) / nrow(evt),
     saturated = 100 * nrow(satur) / nrow(evt),
@@ -130,7 +264,7 @@ plot_vct <- function(evt, beads, opp, ref_filter_params, gates_log, inst, quanti
   p <- ggpubr::ggarrange(chl.v, fscchl.v, fscchl.g, fsc.v, fscpe.v, fscpe.g, pe.v, chlpe.v, chlpe.g, d1.v, sensi, drift, nrow = 4, ncol = 3, common.legend = T)
   title <- paste0(inst, " / ", min(evt$date), " - ", max(evt$date))
   p <- ggpubr::annotate_figure(p, top = ggpubr::text_grob(title, face = "bold", size = 14))
-  return(p)
+  p
 }
 
 parser <- optparse::OptionParser(usage = "usage: subsample-plots.R --repo-db-url URL --subsample DIR --out DIR")
@@ -150,21 +284,21 @@ parser <- optparse::add_option(parser, c("--out"),
   help = "Output directory. Required.",
   metavar = "DIR"
 )
-parser <- optparse::add_option(parser, "--renv",
-  type = "character", default = "", metavar = "dir",
-  help = "Optional renv directory to use. Requires the renv package."
-)
 
+parser <- optparse::add_option(parser, "--quantile",
+  type = "double", default = 2.5,
+  help = "OPP filtering quantile (2.5, 50 or 97.5). Default: %default"
+)
 p <- optparse::parse_args2(parser)
+quantile_ <- p$options$quantile
+if (!quantile_ %in% c(2.5, 50, 97.5)) {
+  stop("--quantile must be 2.5, 50 or 97.5")
+}
 if (p$options$subsample == "" || p$options$out == "") {
   message("error: must specify all of --subsample, --out")
   optparse::print_help(parser)
   quit(save = "no", status = 10)
 }
-
-library(popcycle)
-library(tidyverse)
-quantile_ <- 50
 
 subsample_dir <- p$options$subsample
 out_dir <- p$options$out
@@ -198,12 +332,12 @@ if (status == 127) {
 setwd(orig_dir)
 
 dbs <- list.files(file.path(repo_dir, "dbs"), pattern = ".*\\.db$", full.names = TRUE)
-message("found ", length(dbs), " db files")
+dated_msg("found ", length(dbs), " db files")
 for (db in dbs) {
-  message("looking for subsampled particle data for ", db)
+  dated_msg("looking for subsampled particle data for ", db)
   match <- stringr::str_match(basename(db), pattern = "(.+)_([^_]+)\\.db$")
   if (ncol(match) != 3) {
-    message("could not parse database name ", basename(db))
+    dated_msg("could not parse database name ", basename(db))
     next
   }
   cruise <- match[1, 2]
@@ -211,10 +345,10 @@ for (db in dbs) {
 
   data_dir <- file.path(subsample_dir, cruise, inst)
   if (!dir.exists(data_dir)) {
-    message(glue::glue("no subsampled data directory for {cruise}/{inst}"))
+    dated_msg(glue::glue("no subsampled data directory for {cruise}/{inst}"))
     next
   }
-  message("found subsampled particle data folder in ", data_dir)
+  dated_msg("found subsampled particle data folder in ", data_dir)
   cruise_out_dir <- file.path(out_dir, cruise, inst)
   if (!dir.exists(cruise_out_dir)) {
     dir.create(cruise_out_dir, recursive = T)
@@ -222,7 +356,7 @@ for (db in dbs) {
 
   # Get reference filter parameters
   reference_filter_params <- tryCatch(
-    read_reference_filter_params(inst),
+    read.csv(file.path(script_dir, "filter", paste0("reference_filter_params_", inst, ".csv"))),
     error = function(e) {
       message(e)
       message()
@@ -230,114 +364,132 @@ for (db in dbs) {
     }
   )
   if (is.null(reference_filter_params)) {
-    message("could not find reference filter parameters for ", inst)
+    dated_msg("could not find reference filter parameters for ", inst)
     next
   }
   reference_filter_params <- reference_filter_params %>% filter(quantile == quantile_)
-  message("using reference filter parameters for instrument ", inst)
-  message(paste(capture.output(reference_filter_params), collapse = "\n"))
+  dated_msg("using reference filter parameters for instrument ", inst)
+  dated_msg(paste(capture.output(reference_filter_params), collapse = "\n"))
+
+  # Get db tables once for all files in this cruise
+  filter_plan <- get_filter_plan_table(db)
+  filter_table <- get_filter_table(db)
+  gating_plan <- get_gating_plan_table(db)
+  gating_table <- get_gating_table(db)
+  poly_table <- get_poly_table(db)
 
   for (folder in sort(list.dirs(data_dir, full.names = T, recursive = F))) {
     message("")
-    message("  folder = ", folder)
+    dated_msg("  folder = ", folder)
     date_str <- basename(folder)
     earliest_date <- lubridate::ymd_hms(date_str)
 
     # Read parquet files
     beads_file <- list.files(folder, pattern = ".*\\.beadSample\\.parquet$", full.names = T)
     if (length(beads_file) != 1) {
-      message("  could not find beads data file")
+      dated_msg("  could not find beads data file")
       next
     }
-    message("  found bead data in ", beads_file[1])
+    dated_msg("  found bead data in ", beads_file[1])
 
     evt_file <- list.files(folder, pattern = ".*\\.fullSample\\.parquet$", full.names = T)
     if (length(evt_file) != 1) {
-      message("  could not find beads data file")
+      dated_msg("  could not find full EVT data file")
       next
     }
-    message("  found full EVT data in ", evt_file[1])
+    dated_msg("  found full EVT data in ", evt_file[1])
 
     opp_file <- list.files(folder, pattern = ".*\\.opp\\.sample\\.parquet$", full.names = T)
     if (length(opp_file) != 1) {
-      message("  could not find OPP data file")
+      dated_msg("  could not find OPP data file")
       next
     }
-    message("  found OPP data in ", opp_file[1])
+    dated_msg("  found OPP data in ", opp_file[1])
 
     # Get filter and gating params for this date range
-    filter_plan <- get_filter_plan_table(db)
-    filter_params_res <- get_filter_params(db, earliest_date)
+    filter_params_res <- get_filter_params(filter_table, filter_plan, earliest_date)
     filter_params <- filter_params_res$filter_params
     filter_params <- filter_params
     if (is.null(filter_params)) {
-      message("  could not find filter params for timestamp ", date_str)
+      dated_msg("  could not find filter params for timestamp ", date_str)
       next
     }
-    message("found filter params for ", date_str, ", id = ", filter_params_res$id)
+    dated_msg("found filter params for ", date_str, ", id = ", filter_params_res$id)
     # message(paste(capture.output(filter_params), collapse = "\n"))
     message(paste(capture.output(filter_plan), collapse = "\n"))
 
     message("---------")
 
-    gating_plan <- get_gating_plan_table(db)
-    gating_params_res <- get_gating_params(db, earliest_date)
+    gating_params_res <- get_gating_params(gating_table, poly_table, gating_plan, earliest_date)
     gates_log <- gating_params_res$gates.log
     if (is.null(gates_log)) {
-      message("  could not find gating params for timestamp ", date_str)
+      dated_msg("  could not find gating params for timestamp ", date_str)
       next
     }
-    message("found gating params for ", date_str, ", id = ", gating_params_res$id)
+    dated_msg("found gating params for ", date_str, ", id = ", gating_params_res$id)
     message(paste(capture.output(gating_plan), collapse="\n"))
 
     message("---------")
 
-    # Beads filter plots
     beads_filter_img_file <- file.path(cruise_out_dir, glue::glue("{date_str}-beads_filter_cytograms.png"))
-    message("  checking ", beads_filter_img_file)
-    if (!file.exists(beads_filter_img_file)) {
-      message("  saving ", beads_filter_img_file)
+    evt_filter_img_file <- file.path(cruise_out_dir, glue::glue("{date_str}-full_filter_cytograms.png"))
+    opp_img_file <- file.path(cruise_out_dir, glue::glue("{date_str}-opp_cytograms.png"))
+    vct_img_file <- file.path(cruise_out_dir, glue::glue("{date_str}-vct_cytograms.png"))
+
+    need_beads_filter <- !file.exists(beads_filter_img_file)
+    need_evt_filter <- !file.exists(evt_filter_img_file)
+    need_opp_plot <- !file.exists(opp_img_file)
+    need_vct_plot <- !file.exists(vct_img_file)
+
+    beads <- NULL
+    evt <- NULL
+    opp <- NULL
+
+    if (need_beads_filter || need_vct_plot) {
+      beads <- read_parquet(beads_file[1])
+    }
+    if (need_evt_filter || need_vct_plot) {
+      evt <- read_parquet(evt_file[1])
+    }
+    if (need_opp_plot || need_vct_plot) {
+      opp <- read_parquet(opp_file[1]) %>% filter(.data[[paste0("q", quantile_)]])
+    }
+
+    # Beads filter plots
+    dated_msg("  checking ", beads_filter_img_file)
+    if (need_beads_filter) {
+      dated_msg("  saving ", beads_filter_img_file)
       png(beads_filter_img_file, width = 1200, height = 900, res = 150)
-      beads <- arrow::read_parquet(beads_file[1])
       try(plot_filter_cytogram(beads, filter_params))
       mtext(paste0(inst, "/", date_str), 3, 2, cex = 1)
       dev.off()
     }
 
     # Full EVT filter plots
-    evt_filter_img_file <- file.path(cruise_out_dir, glue::glue("{date_str}-full_filter_cytograms.png"))
-    message("  checking ", evt_filter_img_file)
-    if (!file.exists(evt_filter_img_file)) {
-      message("  saving ", evt_filter_img_file)
+    dated_msg("  checking ", evt_filter_img_file)
+    if (need_evt_filter) {
+      dated_msg("  saving ", evt_filter_img_file)
       png(evt_filter_img_file, width = 1200, height = 900, res = 150)
-      evt <- arrow::read_parquet(evt_file[1])
       try(plot_filter_cytogram(evt, filter_params))
       mtext(paste0(inst, "/", date_str), 3, 2, cex = 1)
       dev.off()
     }
 
-    # Read OPP for OPP and VCT plots
-    opp <- arrow::read_parquet(opp_file[1])
-    opp <- opp %>% filter(.data[[paste0("q", quantile_)]])
-
     # OPP plots
-    opp_img_file <- file.path(cruise_out_dir, glue::glue("{date_str}-opp_cytograms.png"))
-    message("  checking ", opp_img_file)
-    if (!file.exists(opp_img_file)) {
-      message("  saving ", opp_img_file)
+    dated_msg("  checking ", opp_img_file)
+    if (need_opp_plot) {
+      dated_msg("  saving ", opp_img_file)
       png(opp_img_file, width = 1200, height = 400, res = 150)
       try(plot_opp(opp, paste0(inst, "/", date_str)))
       dev.off()
     }
 
     # Plot gates with OPP
-    vct_img_file <- file.path(cruise_out_dir, glue::glue("{date_str}-vct_cytograms.png"))
-    message("  checking ", vct_img_file)
-    if (!file.exists(vct_img_file)) {
-      message("  saving ", vct_img_file)
+    dated_msg("  checking ", vct_img_file)
+    if (need_vct_plot) {
+      dated_msg("  saving ", vct_img_file)
       png(vct_img_file, width = 1200, height = 1600, res = 150)
-      opp <- arrow::read_parquet(opp_file[1]) %>% select(-c(file_id))
-      try(print(plot_vct(evt, beads, opp, reference_filter_params, gates_log, inst)))
+      try(print(plot_vct(evt, beads, opp %>% select(-any_of("file_id")), reference_filter_params, gates_log, inst, quantile_)))
       dev.off()
     }
   }

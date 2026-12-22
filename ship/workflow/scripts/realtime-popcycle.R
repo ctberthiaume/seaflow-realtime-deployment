@@ -75,7 +75,15 @@ parser <- optparse::add_option(parser, "--renv",
   help = "Optional renv directory to use. Requires the renv package."
 )
 
+parser <- optparse::add_option(parser, "--quantile",
+  type = "double", default = 2.5,
+  help = "OPP filtering quantile (2.5, 50 or 97.5). Default: %default"
+)
 p <- optparse::parse_args2(parser)
+quantile_ <- p$options$quantile
+if (!quantile_ %in% c(2.5, 50, 97.5)) {
+  stop("--quantile must be 2.5, 50 or 97.5")
+}
 if (p$options$instrument == "" || p$options$db == "" || p$options$evt_dir == "" || p$options$opp_dir == "" || p$options$vct_dir == "") {
   # Do nothing if instrument, db, evt_dir, opp_dir, vct_dir are not specified
   message("error: must specify all of --instrument, --db, --evt-dir, --opp-dir, --vct-dir")
@@ -108,9 +116,11 @@ if ((!is.numeric(max_particles_per_file)) || (max_particles_per_file < 0)) {
   max_particles_per_file <- NULL
 }
 
+if (packageVersion("popcycle") < "7.5.0") {
+  stop("Realtime analysis requires popcycle >= 7.5.0")
+}
 serial <- popcycle::get_inst(db)
 cruise <- popcycle::get_cruise(db)
-quantile_ <- "50"
 
 dated_msg <- function(...) {
   message(format(Sys.time(), "%Y-%m-%d %H:%M:%OS3"), ": ", ...)
@@ -162,9 +172,20 @@ file.rename(tmp_gating_db_file, db)
 ##########################
 ### Save Stats and SFL ###
 ##########################
-# Create SFL table
 dated_msg("Creating SFL table")
 meta <- popcycle::create_realtime_meta(db, volume = volume)
+# popcycle reads q2.5 from opp2. Override only the export for other quantiles.
+if (quantile_ != 2.5) {
+  opp <- popcycle::get_opp_table(
+    db, outlier_join = FALSE, particles_in_all_quantiles = FALSE, file_flag_filter = FALSE
+  ) %>% filter(quantile == quantile_)
+  idx <- match(meta$date, opp$date)
+  if (anyDuplicated(opp$date) || anyNA(idx)) {
+    stop("Cannot uniquely match SFL timestamps to OPP quantile ", quantile_)
+  }
+  meta$opp_count <- opp$opp_count[idx]
+  meta$opp_evt_ratio <- opp$opp_evt_ratio[idx]
+}
 dated_msg("Created SFL table")
 # OPP EVT ratio
 opp_evt_ratio <- meta %>%
@@ -180,7 +201,7 @@ dated_msg(paste0("median(opp_evt_ratio) where file_flag == 0 = ", opp_evt_ratio)
 dated_msg(paste0("virtualcore volume = ", virtualcore_volume))
 # Create population statistics table
 dated_msg("Creating pop table")
-pop <- popcycle::create_realtime_bio(db, quantile_, correction = correction, virtualcore_volume = virtualcore_volume) %>%
+pop <- popcycle::create_realtime_bio(db, quantile = quantile_, correction = correction, virtualcore_volume = virtualcore_volume) %>%
   dplyr::select(date, pop, n_count, abundance, diam_mid, diam_lwr, correction)
 
 if (sfl_file != "") {
