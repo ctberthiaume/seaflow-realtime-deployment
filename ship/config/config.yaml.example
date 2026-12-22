@@ -1,3 +1,4 @@
+shell_config: /Users/seaflow/seaflow-realtime.conf  # May be set through ship/aux/bin/snakemake-seaflow-analysis.sh as well
 seaflow_analysis_threads: 6
 subsample_threads: 6
 quantile: 2.5

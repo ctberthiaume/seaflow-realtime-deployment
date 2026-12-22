@@ -5,6 +5,9 @@ if [[ "$#" -ne 1 ]]; then
   exit 1
 fi
 CONFFILE=$1
+if [[ "$CONFFILE" != /* ]]; then
+  CONFFILE="$PWD/$CONFFILE"
+fi
 if [[ ! -e "$CONFFILE" ]]; then
   echo "Config file $CONFFILE does not exist"
   exit 1
@@ -36,6 +39,6 @@ echo "$(date -u):$(date): Starting snakemake pipeline" >&2
 "$TIMEOUTPATH" -k 60s 8h \
   conda run -n snakemake --no-capture-output \
     snakemake -p --cores 3 \
-        --config shell_config=$HOME/seaflow-realtime.conf \
+        --config shell_config="$CONFFILE" \
         --rerun-incomplete  --forcerun concat_sfl
 echo "$(date -u):$(date): Snakemake pipeline finished" >&2
