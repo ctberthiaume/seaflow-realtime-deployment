@@ -26,7 +26,7 @@ eval "$(mamba shell hook --shell bash)"
 
 # conda activate snakemake
 
-cd ~/Desktop/realtime/seaflow-realtime-deployment
+cd ~/Desktop/realtime/seaflow-realtime-deployment/ship
 if [[ "$?" -ne 0 ]]; then
   echo "Could not change to seaflow-realtime-deployment directory"
   exit 1
