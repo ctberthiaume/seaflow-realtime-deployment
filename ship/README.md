@@ -20,6 +20,79 @@ conda create -c conda-forge -c bioconda -c nodefaults -n snakemake snakemake
 conda activate snakemake
 ```
 
+### Ship scripts and launchd
+
+Run `make` from `ship/` as the `seaflow` user to list targets. The plists
+refer to `/Users/seaflow/bin`. Run the following commands without sudo.
+
+On a new Mac, install the Xcode Command Line Tools and run
+`make install-wrapper`. Grant Full Disk Access to
+`/Users/seaflow/bin/fda-wrapper` in System Settings → Privacy & Security.
+Replacing the wrapper may require renewing this permission.
+`make fda-wrapper` builds and signs the local binary, and `make clean`
+removes only that build.
+
+For initial installation and routine updates, run
+
+```sh
+make install
+make check-installed
+```
+
+`make install` runs `make check` to validate Bash syntax and parse plists
+with Python 3, then runs both installation targets. It preserves the
+authorized wrapper and local configuration files.
+
+- `make install-scripts` installs shell scripts in `/Users/seaflow/bin`
+  and creates the log directory. Scheduled jobs use the updated scripts
+  on their next invocation.
+- `make install-launchd` copies plists to `~/Library/LaunchAgents`.
+  Load new agents or reload changed plists separately.
+
+`make check-installed` compares the scripts and plists on disk with the
+checkout. It does not check running jobs or Full Disk Access.
+
+### Wrapper checks before departure
+
+Run these steps on the Mac while the `seaflow` user is logged into the GUI.
+If the wrapper is already installed, skip the initial build and installation.
+
+```sh
+make test-wrapper
+make backup-wrapper
+make check-wrapper
+make standby-wrapper
+```
+
+The backup in `~/realtime-backups/fda-wrapper/` contains the signed binary
+and `SHA256SUMS`. Keep it private. Backup and standby creation refuse to
+overwrite existing files. Grant the standby executable Full Disk Access in
+System Settings, then test both paths and protect them.
+
+```sh
+make test-wrapper WRAPPER_PATH="$HOME/bin/fda-wrapper-backup"
+make protect-wrapper
+make protect-wrapper WRAPPER_PATH="$HOME/bin/fda-wrapper-backup"
+```
+
+`test-wrapper` creates temporary input under `~/Desktop/realtime/` and
+loads a uniquely named LaunchAgent in the current user's GUI session.
+It checks that the wrapper can read and write there, then unloads the
+agent and removes the test files. No cruise data is needed. If creating
+the input fails, check the invoking session's Desktop access first.
+Success demonstrates Desktop access only. Check Full Disk Access in
+System Settings separately. `check-wrapper` checks the signature and
+compares the installed binary with the saved backup and checksum.
+
+`make install-wrapper` refuses to overwrite the installed file.
+If the file is missing, `make restore-wrapper` copies the verified backup
+to the original path without re-signing it. Test access again after recovery.
+For a deliberate upgrade with local access, verify the backup, run
+`chflags nouchg "$HOME/bin/fda-wrapper"` to remove the immutable flag,
+then run `make replace-wrapper` and confirm the prompt. Recheck permissions
+and retain the old backup separately before establishing a new baseline.
+Neither installation nor restoration guarantees macOS authorization.
+
 ### Hourly subsampling
 
 Point `SEAFLOWPYPATH` at seaflowpy 15.4.0. For existing deployments, update
