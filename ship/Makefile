@@ -11,6 +11,13 @@ WRAPPER_PATH ?= $(BIN)/fda-wrapper
 BACKUP_DIR ?= $(DESTDIR)$(SHIP_HOME)/realtime-backups/fda-wrapper
 WRAPPER_TOOL = python3 aux/wrapper.py "$@" "$(WRAPPER_PATH)" "$(BACKUP_DIR)" "$(WRAPPER)"
 JOBS := $(DESTDIR)$(LAUNCHD_DIR)
+AGENT_TARGETS := jobs status enable disable load unload reload run logs
+# Ignore unrelated JOB variables inherited from the login shell.
+ifeq ($(origin JOB),command line)
+export AGENT_JOB := $(value JOB)
+else
+export AGENT_JOB :=
+endif
 
 # Only system-wide installation requires privilege. DESTDIR stages a local copy.
 ifeq ($(DESTDIR),)
@@ -22,7 +29,7 @@ endif
 
 .DELETE_ON_ERROR:
 .PHONY: backup-wrapper restore-wrapper check-wrapper protect-wrapper replace-wrapper test-wrapper standby-wrapper
-.PHONY: help fda-wrapper install-wrapper install install-scripts install-launchd check check-installed clean
+.PHONY: $(AGENT_TARGETS) help fda-wrapper install-wrapper install install-scripts install-launchd check check-installed clean
 
 help:
 	@echo "  fda-wrapper      Build and sign the macOS wrapper"
@@ -40,6 +47,16 @@ help:
 	@echo "  check            Check shell syntax and parse plists"
 	@echo "  check-installed  Compare installed scripts and plists with this checkout"
 	@echo "  clean            Remove the local wrapper build"
+	@echo "  jobs             List available LaunchAgents"
+	@echo "  status           Show all jobs or details with JOB=sync"
+	@echo "  enable/disable   Persistently enable and load or unload and disable JOB=sync"
+	@echo "  load/unload      Load or unload JOB=sync for this login"
+	@echo "  reload           Reload the installed plist for JOB=sync"
+	@echo "  run              Trigger a loaded job, e.g. make run JOB=sync"
+	@echo "  logs             Follow the configured logs for JOB=sync"
+
+$(AGENT_TARGETS):
+	@python3 aux/agents.py "$@" "$(JOBS)" "$$AGENT_JOB"
 
 fda-wrapper: $(WRAPPER)
 

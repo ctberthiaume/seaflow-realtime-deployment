@@ -52,6 +52,39 @@ authorized wrapper and local configuration files.
 `make check-installed` compares the scripts and plists on disk with the
 checkout. It does not check running jobs or Full Disk Access.
 
+### Starting one job at a time
+
+Run `make jobs` for the available names and `make status` for a summary.
+Use the short name from the first column. The commands read the installed
+plists and target the current user's GUI session. The user must be logged
+into the Mac, even when administering it over SSH.
+
+```sh
+make enable JOB=mount-seaflow
+make status JOB=mount-seaflow
+make logs JOB=mount-seaflow
+```
+
+Press Ctrl+C to stop following logs. Verify the mount, then repeat with
+`JOB=seaflow-transfer`. Check that files are arriving before starting
+`sync-realtime-repo`, `snakemake-seaflow-analysis`, and finally `sync`.
+Start `wancheck` and `cruisemic` independently as needed.
+
+| Target | Effect on the selected job |
+| --- | --- |
+| `enable` | Persistently enable and load if needed |
+| `disable` | Unload and persistently disable |
+| `load` / `unload` | Change the current session only |
+| `reload` | Unload if loaded, then load the installed plist |
+| `run` | Kickstart a loaded job without forcing an active process to restart |
+| `logs` | Follow the last 30 lines and new output from configured logs |
+| `status` | Show the summary and detailed launchd report for one job |
+
+Loading a job with `RunAtLoad` starts it immediately. Unloading or
+reloading can interrupt active work. A persistently disabled job needs
+`enable` before it can load. In the status summary, `default` means
+launchd reported no explicit enable or disable override.
+
 ### Wrapper checks before departure
 
 Run these steps on the Mac while the `seaflow` user is logged into the GUI.
